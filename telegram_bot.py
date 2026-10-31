@@ -348,13 +348,13 @@ async def handle_private_audio(update: Update, context: ContextTypes.DEFAULT_TYP
         
         mime_type = "audio/ogg" if update.message.voice else (audio_obj.mime_type or "audio/mp3")
         
-        # پرامپت با تاکید بالا برای تشخیص دقیق اسامی خاص و کلمات فارسی
+        # پرامپت با تاکید بالا برای جدا نوشتن زمان ها و عدم استفاده از ستاره
         prompt = """این یک فایل صوتی است. لطفا با بالاترین دقت ممکن به کلمات، اسامی خاص و اصطلاحات فارسی گوش بده و کارهای زیر را انجام بده:
 1. ابتدا یک خلاصه کلی از کل فایل در یک پاراگراف کوتاه بنویس.
 2. سپس مهم ترین بخش ها و موضوعات مطرح شده را به صورت لیست تفکیک کن.
 3. در ابتدای هر بخش مهم، زمان شروع آن را در فایل صوتی با فرمت دقیق دقیقه و ثانیه (مثلا 01:15) بنویس.
-توجه: تلگرام این زمان ها را لینک می کند، پس حتما فرمت 00:00 را رعایت کن.
-پاسخ را فقط به زبان فارسی روان بنویس. از نیم فاصله استفاده نکن و همه جا از فاصله کامل استفاده کن."""
+توجه بسیار مهم: اعداد زمانی را کاملا آزاد بنویس. به هیچ وجه قبل و بعد از زمان ها هیچ علامتی مثل ستاره، پرانتز یا براکت نگذار (اشتباه: **01:15**، درست: 01:15).
+پاسخ را فقط به زبان فارسی روان بنویس. به هیچ وجه از ستاره (*) در متن استفاده نکن. از نیم فاصله استفاده نکن و همه جا از فاصله کامل استفاده کن."""
         
         response = gemini_client.models.generate_content(
             model="gemini-3.6-flash",
@@ -362,6 +362,11 @@ async def handle_private_audio(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         
         ai_response = response.text.strip().replace('\u200c', ' ') if response.text else "نتوانستم فایل را تحلیل کنم."
+        
+        # پاکسازی کاراکترهای ستاره از اطراف فرمت‌های زمانی با ریجکس (برای اطمینان ۱۰۰٪)
+        ai_response = re.sub(r'\*+(\d{1,2}:\d{2})\*+', r' \1 ', ai_response)
+        # پاکسازی هرگونه ستاره باقیمانده در متن
+        ai_response = ai_response.replace('*', '')
         
         await context.bot.edit_message_text(chat_id=chat_id, message_id=processing_msg.message_id, text=ai_response)
     except Exception as e:
