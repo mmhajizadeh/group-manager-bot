@@ -78,7 +78,6 @@ async def save_message(user_id, username, chat_id, message_id, text, is_bot=Fals
 async def save_bot_message(chat_id, message_id, text=""):
     await save_message(0, 'غالب', chat_id, message_id, text, is_bot=True)
 
-# تابع ایمن برای مدیریت دیتابیس و جلوگیری از ارور تکرار کلید
 def set_memory(k, v):
     try:
         res = supabase_client.table('bot_memory_tg').select('key').eq('key', k).execute()
@@ -111,7 +110,7 @@ def get_permanent_memories():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     user = update.effective_user.first_name
-    msg = await update.message.reply_text(f"🤖 سلام {user}! من غالب هستم. برای راهنما /help را بزن.\nنسخه ربات تلگرام: 5.3\nتازه ها:\n- رفع کامل باگ گیر کردن مناظره و تایمر\n- بهبود قابلیت سانسور")
+    msg = await update.message.reply_text(f"🤖 سلام {user}! من غالب هستم. برای راهنما /help را بزن.\nنسخه ربات تلگرام: 5.4\nتازه ها:\n- اضافه شدن قابلیت خلاصه سازی زمان بندی شده فایل های صوتی در پی وی")
     await save_bot_message(chat_id, msg.message_id, msg.text)
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -146,6 +145,9 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 <b>⚔️ مناظره ربات ها:</b>
 /debate [موضوع] - شروع مناظره بین غالب و مغلوب با موضوع دلخواه
 /stop_debate - توقف مناظره
+
+<b>🎙️ امکانات پی وی (ربات خصوصی):</b>
+ارسال ویس یا فایل صوتی در پی وی ربات = استخراج متن، خلاصه سازی و تولید فهرست زمان بندی شده
 """
     msg = await update.message.reply_text(help_text, parse_mode='HTML')
     await save_bot_message(chat_id, msg.message_id, msg.text)
@@ -210,7 +212,7 @@ async def bot_interaction_job(context: ContextTypes.DEFAULT_TYPE):
                 history_context = "\n".join([f"{m['username']}: {m.get('text')}" for m in reversed(history_res.data)]) if history_res.data else ""
                 input_text = f"{prompt}\n\n--- پیام های اخیر ---\n{history_context}"
 
-                response = gemini_client.models.generate_content(model="gemini-3.6-flash", contents=input_text)
+                response = gemini_client.models.generate_content(model="gemini-3.5-flash-lite", contents=input_text)
                 ai_response = response.text.strip().replace('\u200c', ' ') if response.text else ""
                 ai_response = re.sub(r'\[REACTION:\s*.+?\]', '', ai_response).strip()
 
@@ -226,6 +228,8 @@ async def bot_interaction_job(context: ContextTypes.DEFAULT_TYPE):
                     else:
                         set_memory('debate_turn', 'maghloub')
                         set_memory('debate_next_time', str(time.time() + 120))
+                else:
+                    set_memory('debate_next_time', str(time.time() + 30))
         
         if mem_dict.get('debate_active') != 'true':
             last_msg_res = supabase_client.table('messages_tg').select('message_id, username, text, chat_id').eq('is_bot', True).eq('username', 'مغلوب').order('timestamp', desc=True).limit(1).execute()
@@ -256,7 +260,7 @@ async def lock_schedule_command(update: Update, context: ContextTypes.DEFAULT_TY
     l_hour = int(context.args[0]) % 24
     u_hour = int(context.args[1]) % 24
     try:
-        supabase_client.table('group_locks_tg').update({'is_enabled': True, 'lock_hour': l_hour, 'unlock_hour': u_hour}).eq('chat_id', chat_id).execute()
+        supabase_client.table('group_locks_tg').upsert({'chat_id': chat_id, 'is_enabled': True, 'lock_hour': l_hour, 'unlock_hour': u_hour}).execute()
         await update.message.reply_text(f"🔒 قفل خودکار فعال شد: از ساعت {l_hour}:00 تا {u_hour}:00 بامداد گروه قفل خواهد شد.")
     except Exception as e: pass
 
@@ -318,8 +322,45 @@ async def transcribe_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         except Exception:
             response = gemini_client.models.generate_content(model="gemini-3.6-flash", contents=[types.Part.from_bytes(data=voice_bytes, mime_type="audio/ogg"), "لطفا متن صحبت های این فایل صوتی را بنویس."])
             transcription = response.text.strip() if response.text else "نتوانستم صدا را تشخیص دهم."
-        await context.bot.edit_message_text(chat_id=chat_id, message_id=processing_msg.message_id, text=f"🎤 <b>متن ویس:</b>\n\n{transcription}", parse_mode='HTML')
+        await context.bot.edit_message_text(chat_id=chat_id, message_id=processing_msg.message_id, text=f"🎤 <b>متن ویس:</b>\n\n{transcription.replace('\u200c', ' ')}", parse_mode='HTML')
     except Exception as e: pass
+
+async def handle_private_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    audio_obj = update.message.voice or update.message.audio
+    
+    if not audio_obj:
+        return
+
+    if audio_obj.file_size and audio_obj.file_size > 20 * 1024 * 1024:
+        await update.message.reply_text("حجم فایل بیشتر از 20 مگابایت است و سرور تلگرام اجازه دانلود آن را به ربات نمی دهد. لطفا فایل کم حجم تری بفرستید.")
+        return
+    
+    processing_msg = await update.message.reply_text("⏳ در حال شنیدن و استخراج زمان بندی... (این کار ممکن است کمی طول بکشد)")
+    
+    try:
+        file = await context.bot.get_file(audio_obj.file_id)
+        audio_bytes = bytes(await file.download_as_bytearray())
+        
+        mime_type = "audio/ogg" if update.message.voice else (audio_obj.mime_type or "audio/mp3")
+        
+        prompt = """این یک فایل صوتی است. لطفا با دقت به آن گوش بده و کارهای زیر را انجام بده:
+1. ابتدا یک خلاصه کلی از کل فایل در یک پاراگراف کوتاه بنویس.
+2. سپس مهم ترین بخش ها و موضوعات مطرح شده را به صورت لیست (Bullet points) تفکیک کن.
+3. در ابتدای هر بخش مهم، زمان شروع آن را در فایل صوتی با فرمت دقیق 00:00 (دقیقه و ثانیه) بنویس تا کاربر بتواند در تلگرام روی آن کلیک کند.
+پاسخ را فقط به زبان فارسی روان بنویس. از نیم فاصله استفاده نکن و همه جا از فاصله کامل استفاده کن."""
+        
+        response = gemini_client.models.generate_content(
+            model="gemini-3.6-flash",
+            contents=[types.Part.from_bytes(data=audio_bytes, mime_type=mime_type), prompt]
+        )
+        
+        ai_response = response.text.strip().replace('\u200c', ' ') if response.text else "نتوانستم فایل را تحلیل کنم."
+        
+        await context.bot.edit_message_text(chat_id=chat_id, message_id=processing_msg.message_id, text=ai_response)
+    except Exception as e:
+        logging.error(f"PV Audio Error: {e}")
+        await context.bot.edit_message_text(chat_id=chat_id, message_id=processing_msg.message_id, text="متاسفانه خطایی در پردازش فایل صوتی رخ داد.")
 
 async def count_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
@@ -559,6 +600,14 @@ def extract_media_info(msg):
 
 async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_chat or not update.effective_user:
+        return
+
+    # هندل کردن پیام های پی وی برای خلاصه سازی و زمان بندی
+    if update.effective_chat.type == 'private':
+        if update.message.voice or update.message.audio:
+            await handle_private_audio(update, context)
+        else:
+            await update.message.reply_text("سلام! در محیط چت خصوصی فقط می توانم ویس ها و فایل های صوتی شما را بشنوم، خلاصه کنم و فهرست زمان بندی شده به شما تحویل بدهم. لطفا یک فایل صوتی بفرستید.")
         return
 
     chat_id = update.effective_chat.id
