@@ -110,7 +110,7 @@ def get_permanent_memories():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     user = update.effective_user.first_name
-    msg = await update.message.reply_text(f"🤖 سلام {user}! من غالب هستم. برای راهنما /help را بزن.\nنسخه ربات تلگرام: 5.4\nتازه ها:\n- اضافه شدن قابلیت خلاصه سازی زمان بندی شده فایل های صوتی در پی وی")
+    msg = await update.message.reply_text(f"🤖 سلام {user}! من غالب هستم. برای راهنما /help را بزن.\nنسخه ربات تلگرام: 5.5\nتازه ها:\n- رفع باگ لینک نشدن ثانیه ها و بهبود دقت شناسایی اسامی در فایل های صوتی")
     await save_bot_message(chat_id, msg.message_id, msg.text)
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -313,7 +313,7 @@ async def transcribe_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     chat_id = update.effective_chat.id
     try:
-        processing_msg = await update.message.reply_text("⏳ در حال پردازش...")
+        processing_msg = await update.message.reply_text("⏳ در حال پردازش...", reply_to_message_id=update.message.reply_to_message.message_id)
         voice_file = await context.bot.get_file(update.message.reply_to_message.voice.file_id)
         voice_bytes = bytes(await voice_file.download_as_bytearray())
         try:
@@ -336,7 +336,11 @@ async def handle_private_audio(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("حجم فایل بیشتر از 20 مگابایت است و سرور تلگرام اجازه دانلود آن را به ربات نمی دهد. لطفا فایل کم حجم تری بفرستید.")
         return
     
-    processing_msg = await update.message.reply_text("⏳ در حال شنیدن و استخراج زمان بندی... (این کار ممکن است کمی طول بکشد)")
+    # برای کلیک پذیر شدن لینک زمان بندی ها، پیام پردازش باید حتما به فایل صوتی ریپلای شود
+    processing_msg = await update.message.reply_text(
+        "⏳ در حال شنیدن و استخراج زمان بندی... (این کار ممکن است کمی طول بکشد)",
+        reply_to_message_id=update.message.message_id
+    )
     
     try:
         file = await context.bot.get_file(audio_obj.file_id)
@@ -344,10 +348,12 @@ async def handle_private_audio(update: Update, context: ContextTypes.DEFAULT_TYP
         
         mime_type = "audio/ogg" if update.message.voice else (audio_obj.mime_type or "audio/mp3")
         
-        prompt = """این یک فایل صوتی است. لطفا با دقت به آن گوش بده و کارهای زیر را انجام بده:
+        # پرامپت با تاکید بالا برای تشخیص دقیق اسامی خاص و کلمات فارسی
+        prompt = """این یک فایل صوتی است. لطفا با بالاترین دقت ممکن به کلمات، اسامی خاص و اصطلاحات فارسی گوش بده و کارهای زیر را انجام بده:
 1. ابتدا یک خلاصه کلی از کل فایل در یک پاراگراف کوتاه بنویس.
-2. سپس مهم ترین بخش ها و موضوعات مطرح شده را به صورت لیست (Bullet points) تفکیک کن.
-3. در ابتدای هر بخش مهم، زمان شروع آن را در فایل صوتی با فرمت دقیق 00:00 (دقیقه و ثانیه) بنویس تا کاربر بتواند در تلگرام روی آن کلیک کند.
+2. سپس مهم ترین بخش ها و موضوعات مطرح شده را به صورت لیست تفکیک کن.
+3. در ابتدای هر بخش مهم، زمان شروع آن را در فایل صوتی با فرمت دقیق دقیقه و ثانیه (مثلا 01:15) بنویس.
+توجه: تلگرام این زمان ها را لینک می کند، پس حتما فرمت 00:00 را رعایت کن.
 پاسخ را فقط به زبان فارسی روان بنویس. از نیم فاصله استفاده نکن و همه جا از فاصله کامل استفاده کن."""
         
         response = gemini_client.models.generate_content(
@@ -602,7 +608,6 @@ async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_chat or not update.effective_user:
         return
 
-    # هندل کردن پیام های پی وی برای خلاصه سازی و زمان بندی
     if update.effective_chat.type == 'private':
         if update.message.voice or update.message.audio:
             await handle_private_audio(update, context)
