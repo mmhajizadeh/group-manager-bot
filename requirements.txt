@@ -6,3 +6,5 @@ supabase
 google-genai
 pytz
 python-telegram-bot[job-queue]
+pyTelegramBotAPI
+flask
