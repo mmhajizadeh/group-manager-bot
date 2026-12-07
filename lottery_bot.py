@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import secrets
 import threading
 import telebot
@@ -21,13 +22,17 @@ DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "012345678
 BTN_STATS = "📊 آمار"
 BTN_DRAW = "🎲 قرعه‌کشی"
 BTN_USERS = "👥 لیست کاربران"
+BTN_WINNERS = "🏆 لیست برندگان"
 BTN_NOTIFY = "📢 پیام به برندگان"
+BTN_BROADCAST = "📣 پیام به همه"
+ADMIN_BTNS = {BTN_STATS, BTN_DRAW, BTN_USERS, BTN_WINNERS, BTN_NOTIFY, BTN_BROADCAST}
 
 
 def admin_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
     kb.row(KeyboardButton(BTN_STATS), KeyboardButton(BTN_DRAW))
-    kb.row(KeyboardButton(BTN_USERS), KeyboardButton(BTN_NOTIFY))
+    kb.row(KeyboardButton(BTN_USERS), KeyboardButton(BTN_WINNERS))
+    kb.row(KeyboardButton(BTN_NOTIFY), KeyboardButton(BTN_BROADCAST))
     return kb
 
 
@@ -40,11 +45,43 @@ def is_registered(telegram_id: int) -> bool:
     return len(res.data) > 0
 
 
-def format_user_line(index: int, u: dict) -> str:
+def format_user_line(index: int, u: dict, show_badge: bool = True) -> str:
     mention = f'<a href="tg://user?id={u["telegram_id"]}">{u["full_name"]}</a>'
     username = f'@{u["username"]}' if u["username"] else "ندارد"
-    badge = " 🏆" if u.get("is_winner") else ""
-    return f'{index}. {mention}{badge} | ش.د: <code>{u["student_id"]}</code> | آیدی: {username}'
+    badge = " 🏆" if (show_badge and u.get("is_winner")) else ""
+    return f'{index}. {mention}{badge} | ش.د: <code>{u["student_id"]}</code> | آیدی: {username} | ID: <code>{u["telegram_id"]}</code>'
+
+
+def send_chunked_list(chat_id: int, title: str, users: list, show_badge: bool = True):
+    chunk_size = 25
+    for start in range(0, len(users), chunk_size):
+        chunk = users[start:start + chunk_size]
+        header = f"<b>{title} ({start + 1} تا {start + len(chunk)} از {len(users)}):</b>\n"
+        lines = [header] + [format_user_line(start + i, u, show_badge) for i, u in enumerate(chunk, 1)]
+        bot.send_message(chat_id, "\n".join(lines))
+
+
+def send_bulk_message(chat_id: int, users: list, text: str):
+    sent = 0
+    failed = []
+    for u in users:
+        try:
+            bot.send_message(u["telegram_id"], text)
+            sent += 1
+        except Exception:
+            username = f'@{u["username"]}' if u.get("username") else "ندارد"
+            failed.append(f'- {u["full_name"]} | ش.د: <code>{u["student_id"]}</code> | آیدی: {username} | ID: <code>{u["telegram_id"]}</code>')
+        time.sleep(0.05)
+
+    report = f"ارسال پیام تمام شد.\nموفق: <b>{sent}</b>\nناموفق (بلاک شده): <b>{len(failed)}</b>"
+    bot.send_message(chat_id, report, reply_markup=admin_keyboard())
+
+    if failed:
+        chunk_size = 25
+        for start in range(0, len(failed), chunk_size):
+            chunk = failed[start:start + chunk_size]
+            header = f"<b>افرادی که پیام دریافت نکردند ({start + 1} تا {start + len(chunk)}):</b>\n"
+            bot.send_message(chat_id, header + "\n".join(chunk))
 
 
 @app.route("/")
@@ -120,13 +157,19 @@ def handle_users(message):
     if not users:
         bot.send_message(message.chat.id, "هنوز هیچ کاربری ثبت‌نام نکرده است.")
         return
+    send_chunked_list(message.chat.id, "لیست کاربران", users, show_badge=True)
 
-    chunk_size = 30
-    for start in range(0, len(users), chunk_size):
-        chunk = users[start:start + chunk_size]
-        header = f"<b>لیست کاربران ({start + 1} تا {start + len(chunk)} از {len(users)}):</b>\n"
-        lines = [header] + [format_user_line(start + i, u) for i, u in enumerate(chunk, 1)]
-        bot.send_message(message.chat.id, "\n".join(lines))
+
+@bot.message_handler(commands=["winners"])
+@bot.message_handler(func=lambda m: m.text == BTN_WINNERS)
+def handle_winners(message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    winners = db.table("participants").select("*").eq("is_winner", True).order("id").execute().data
+    if not winners:
+        bot.send_message(message.chat.id, "هنوز برنده‌ای ثبت نشده است.")
+        return
+    send_chunked_list(message.chat.id, "لیست برندگان", winners, show_badge=False)
 
 
 @bot.message_handler(commands=["draw"])
@@ -145,7 +188,7 @@ def handle_draw(message):
 
 
 def process_draw_count(message):
-    if not message.text or message.text.startswith("/") or message.text in {BTN_STATS, BTN_DRAW, BTN_USERS, BTN_NOTIFY}:
+    if not message.text or message.text.startswith("/") or message.text in ADMIN_BTNS:
         bot.send_message(message.chat.id, "قرعه‌کشی لغو شد.", reply_markup=admin_keyboard())
         return
 
@@ -170,8 +213,7 @@ def run_draw(chat_id: int, count: int):
     lines = ["<b>برندگان قرعه‌کشی:</b>\n"]
     for i, w in enumerate(winners, 1):
         db.table("participants").update({"is_winner": True}).eq("telegram_id", w["telegram_id"]).execute()
-        w["is_winner"] = False
-        lines.append(format_user_line(i, w))
+        lines.append(format_user_line(i, w, show_badge=False))
 
     bot.send_message(chat_id, "\n".join(lines), reply_markup=admin_keyboard())
 
@@ -181,33 +223,46 @@ def run_draw(chat_id: int, count: int):
 def handle_notify(message):
     if message.from_user.id not in ADMIN_IDS:
         return
-    winners = db.table("participants").select("telegram_id").eq("is_winner", True).execute().data
+    winners = db.table("participants").select("telegram_id, full_name, student_id, username").eq("is_winner", True).execute().data
     if not winners:
         bot.send_message(message.chat.id, "هنوز برنده‌ای ثبت نشده است.")
         return
 
     msg = bot.send_message(message.chat.id, f"متن پیامی که می‌خواهید به <b>{len(winners)} برنده</b> ارسال شود را بنویسید (برای لغو /start را بزنید):")
-    bot.register_next_step_handler(msg, process_notify_text)
+    bot.register_next_step_handler(msg, process_bulk_text, winners)
 
 
-def process_notify_text(message):
-    if not message.text or message.text.startswith("/") or message.text in {BTN_STATS, BTN_DRAW, BTN_USERS, BTN_NOTIFY}:
+@bot.message_handler(commands=["broadcast"])
+@bot.message_handler(func=lambda m: m.text == BTN_BROADCAST)
+def handle_broadcast(message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    users = db.table("participants").select("telegram_id, full_name, student_id, username").execute().data
+    if not users:
+        bot.send_message(message.chat.id, "هنوز هیچ کاربری ثبت‌نام نکرده است.")
+        return
+
+    msg = bot.send_message(message.chat.id, f"متن پیامی که می‌خواهید به <b>همه ({len(users)} کاربر)</b> ارسال شود را بنویسید (برای لغو /start را بزنید):")
+    bot.register_next_step_handler(msg, process_bulk_text, users)
+
+
+def process_bulk_text(message, targets: list):
+    if not message.text or message.text.startswith("/") or message.text in ADMIN_BTNS:
         bot.send_message(message.chat.id, "ارسال پیام لغو شد.", reply_markup=admin_keyboard())
         return
 
-    winners = db.table("participants").select("telegram_id").eq("is_winner", True).execute().data
-    sent, failed = 0, 0
-    for w in winners:
-        try:
-            bot.send_message(w["telegram_id"], message.text)
-            sent += 1
-        except Exception:
-            failed += 1
-
-    bot.send_message(message.chat.id, f"ارسال پیام به برندگان تمام شد.\nموفق: <b>{sent}</b>\nناموفق (بلاک شده): <b>{failed}</b>", reply_markup=admin_keyboard())
+    bot.send_message(message.chat.id, "در حال ارسال پیام‌ها، لطفاً صبر کنید...")
+    send_bulk_message(message.chat.id, targets, message.text)
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
     threading.Thread(target=lambda: app.run(host="0.0.0.0", port=port), daemon=True).start()
-    bot.infinity_polling(skip_pending=True)
+
+    bot.remove_webhook()
+    while True:
+        try:
+            bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
+        except Exception as e:
+            print(f"Polling error: {e}")
+            time.sleep(5)
