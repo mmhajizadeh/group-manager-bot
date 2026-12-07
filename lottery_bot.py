@@ -13,6 +13,9 @@ SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_KEY = os.environ["SUPABASE_KEY"]
 ADMIN_IDS = {int(x.strip()) for x in os.environ["ADMIN_IDS"].split(",") if x.strip()}
 
+REGISTRATION_OPEN = False
+CLOSED_MESSAGE = "قرعه مرحله اول تمام شد\nمنتظر قرعه کشی های دیگر باشید"
+
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 db = create_client(SUPABASE_URL, SUPABASE_KEY)
 app = Flask(__name__)
@@ -25,7 +28,8 @@ BTN_USERS = "👥 لیست کاربران"
 BTN_WINNERS = "🏆 لیست برندگان"
 BTN_NOTIFY = "📢 پیام به برندگان"
 BTN_BROADCAST = "📣 پیام به همه"
-ADMIN_BTNS = {BTN_STATS, BTN_DRAW, BTN_USERS, BTN_WINNERS, BTN_NOTIFY, BTN_BROADCAST}
+BTN_TOGGLE_REG = "🔒 باز/بسته کردن ثبت‌نام"
+ADMIN_BTNS = {BTN_STATS, BTN_DRAW, BTN_USERS, BTN_WINNERS, BTN_NOTIFY, BTN_BROADCAST, BTN_TOGGLE_REG}
 
 
 def admin_keyboard():
@@ -33,6 +37,7 @@ def admin_keyboard():
     kb.row(KeyboardButton(BTN_STATS), KeyboardButton(BTN_DRAW))
     kb.row(KeyboardButton(BTN_USERS), KeyboardButton(BTN_WINNERS))
     kb.row(KeyboardButton(BTN_NOTIFY), KeyboardButton(BTN_BROADCAST))
+    kb.row(KeyboardButton(BTN_TOGGLE_REG))
     return kb
 
 
@@ -92,7 +97,12 @@ def health():
 @bot.message_handler(commands=["start"])
 def handle_start(message):
     if message.from_user.id in ADMIN_IDS:
-        bot.send_message(message.chat.id, "به پنل مدیریت قرعه‌کشی خوش آمدید:", reply_markup=admin_keyboard())
+        status = "باز ✅" if REGISTRATION_OPEN else "بسته ⛔️"
+        bot.send_message(message.chat.id, f"به پنل مدیریت قرعه‌کشی خوش آمدید.\nوضعیت ثبت‌نام: <b>{status}</b>", reply_markup=admin_keyboard())
+        return
+
+    if not REGISTRATION_OPEN:
+        bot.send_message(message.chat.id, CLOSED_MESSAGE)
         return
 
     if is_registered(message.from_user.id):
@@ -104,6 +114,9 @@ def handle_start(message):
 
 
 def process_name(message):
+    if not REGISTRATION_OPEN:
+        bot.send_message(message.chat.id, CLOSED_MESSAGE)
+        return
     if not message.text or message.text.startswith("/"):
         bot.send_message(message.chat.id, "فرآیند لغو شد. برای شروع مجدد /start را بزنید.")
         return
@@ -113,6 +126,9 @@ def process_name(message):
 
 
 def process_student_id(message, full_name):
+    if not REGISTRATION_OPEN:
+        bot.send_message(message.chat.id, CLOSED_MESSAGE)
+        return
     if not message.text or message.text.startswith("/"):
         bot.send_message(message.chat.id, "فرآیند لغو شد. برای شروع مجدد /start را بزنید.")
         return
@@ -135,6 +151,17 @@ def process_student_id(message, full_name):
         bot.send_message(message.chat.id, f"ثبت‌نام شما با موفقیت انجام شد!\n\nنام: {full_name}\nشماره دانشجویی: <code>{student_id}</code>")
     except Exception:
         bot.send_message(message.chat.id, "خطا در ثبت‌نام! این اکانت تلگرام یا شماره دانشجویی قبلاً ثبت شده است.")
+
+
+@bot.message_handler(commands=["toggle"])
+@bot.message_handler(func=lambda m: m.text == BTN_TOGGLE_REG)
+def handle_toggle_reg(message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    global REGISTRATION_OPEN
+    REGISTRATION_OPEN = not REGISTRATION_OPEN
+    status = "باز ✅" if REGISTRATION_OPEN else "بسته ⛔️"
+    bot.send_message(message.chat.id, f"وضعیت ثبت‌نام جدید تغییر کرد: <b>{status}</b>", reply_markup=admin_keyboard())
 
 
 @bot.message_handler(commands=["stats"])
